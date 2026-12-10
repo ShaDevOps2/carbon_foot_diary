@@ -136,24 +136,35 @@ class _ActivityFormScreenState extends State<ActivityFormScreen> {
     );
   }
 
-  void _save() {
-    if (!_form.currentState!.validate()) return;
-    final s = AppScope.read(context);
-    s.addEntry(
-      activity: _isCustom ? null : _activity,
-      category: widget.category,
-      description: _isCustom ? _customName.text.trim() : _activity!.name,
-      quantity: double.parse(_qty.text),
-      unit: _isCustom ? _customUnit.text.trim() : _unit,
-      date: _date,
-      notes: _notes.text.trim(),
-      customFactor: _isCustom ? double.parse(_customFactor.text) : null,
-      passengers: _passengers,
-      roundTrip: _roundTrip,
-      renewable: _renewable,
-    );
-    Navigator.of(context).popUntil((r) => r.isFirst);
-    showSnack(context, 'Entry saved · ${Fmt.kg(_preview)} kg CO₂e');
+  bool _saving = false;
+
+  Future<void> _save() async {
+    if (_saving || !_form.currentState!.validate()) return;
+    setState(() => _saving = true);
+    try {
+      final s = AppScope.read(context);
+      final previewVal = _preview;
+      await s.addEntry(
+        activity: _isCustom ? null : _activity,
+        category: widget.category,
+        description: _isCustom ? _customName.text.trim() : _activity!.name,
+        quantity: double.parse(_qty.text),
+        unit: _isCustom ? _customUnit.text.trim() : _unit,
+        date: _date,
+        notes: _notes.text.trim(),
+        customFactor: _isCustom ? double.parse(_customFactor.text) : null,
+        passengers: _passengers,
+        roundTrip: _roundTrip,
+        renewable: _renewable,
+      );
+      if (!mounted) return;
+      Navigator.of(context).popUntil((r) => r.isFirst);
+      showSnack(context, 'Entry saved · ${Fmt.kg(previewVal)} kg CO₂e');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+      showSnack(context, 'Could not save entry: $e', icon: Icons.error_outline_rounded);
+    }
   }
 
   @override

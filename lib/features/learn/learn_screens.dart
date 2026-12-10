@@ -3,11 +3,10 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/widgets/common.dart';
 import '../../data/app_state.dart';
-import '../../data/seed_data.dart';
 import '../../domain/models.dart';
 import '../auth/auth_screens.dart';
 
-/// Public learning hub for guests (2.1).
+/// Public learning hub for guests (2.1), loading guides from SQLite via [FutureBuilder].
 class GuestLearnScreen extends StatelessWidget {
   const GuestLearnScreen({super.key});
 
@@ -18,71 +17,39 @@ class GuestLearnScreen extends StatelessWidget {
       body: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 800),
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-            children: [
-              AppCard(
-                gradient: AppColors.heroGradient,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Icon(Icons.public_rounded, color: AppColors.mint, size: 36),
-                    const SizedBox(height: 12),
-                    Text('Small steps, real impact',
-                        style: Theme.of(context).textTheme.titleLarge?.copyWith(color: Colors.white)),
-                    const SizedBox(height: 6),
-                    Text('Explore free guides below. Create an account to start your own carbon diary.',
-                        style: TextStyle(color: Colors.white.withValues(alpha: 0.85))),
-                    const SizedBox(height: 16),
-                    FilledButton(
-                      style: FilledButton.styleFrom(backgroundColor: Colors.white, foregroundColor: AppColors.forestDeep, minimumSize: const Size(160, 48)),
-                      onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const RegisterScreen())),
-                      child: const Text('Join CFootNote'),
+          child: _TipsFutureList(
+            header: AppCard(
+              gradient: AppColors.heroGradient,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Icon(Icons.public_rounded, color: AppColors.mint, size: 36),
+                  const SizedBox(height: 12),
+                  Text('Small steps, real impact',
+                      style: Theme.of(context).textTheme.titleLarge?.copyWith(color: Colors.white)),
+                  const SizedBox(height: 6),
+                  Text('Explore free guides below. Create an account to start your own carbon diary.',
+                      style: TextStyle(color: Colors.white.withValues(alpha: 0.85))),
+                  const SizedBox(height: 16),
+                  FilledButton(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Colors.white,
+                      foregroundColor: AppColors.forestDeep,
+                      minimumSize: const Size(160, 48),
                     ),
-                  ],
-                ),
+                    onPressed: () =>
+                        Navigator.push(context, MaterialPageRoute(builder: (_) => const RegisterScreen())),
+                    child: const Text('Join CFootNote'),
+                  ),
+                ],
               ),
-              const SectionHeader('Guides & tips'),
-              ..._tipTiles(context),
-            ],
+            ),
           ),
         ),
       ),
     );
   }
 }
-
-List<Widget> _tipTiles(BuildContext context) => [
-      for (final (i, tip) in SeedData.tips.indexed)
-        Padding(
-          padding: const EdgeInsets.only(bottom: 12),
-          child: FadeSlideIn(
-            index: i,
-            child: AppCard(
-              padding: const EdgeInsets.all(16),
-              onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => TipDetailScreen(tip: tip))),
-              child: Row(
-                children: [
-                  CategoryAvatar(tip.category, icon: tip.icon, size: 52),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(tip.title, style: Theme.of(context).textTheme.titleMedium),
-                        const SizedBox(height: 4),
-                        Text('${tip.category == CategoryType.custom ? 'Basics' : tip.category.label} · ${tip.minutes} min read',
-                            style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant, fontSize: 13)),
-                      ],
-                    ),
-                  ),
-                  const Icon(Icons.chevron_right_rounded),
-                ],
-              ),
-            ),
-          ),
-        ),
-    ];
 
 /// Signed-in learning hub with quiz (FR-12).
 class LearnScreen extends StatelessWidget {
@@ -95,40 +62,133 @@ class LearnScreen extends StatelessWidget {
       body: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 800),
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-            children: [
-              AppCard(
-                gradient: AppColors.violetGradient,
-                onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const QuizScreen())),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text('Carbon quiz', style: Theme.of(context).textTheme.titleLarge?.copyWith(color: Colors.white)),
-                          const SizedBox(height: 4),
-                          Text('5 quick questions · +10 pts', style: TextStyle(color: Colors.white.withValues(alpha: 0.85))),
-                          const SizedBox(height: 14),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                            decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(100)),
-                            child: const Text('Start quiz', style: TextStyle(color: Color(0xFF7B61E8), fontWeight: FontWeight.w800)),
-                          ),
-                        ],
-                      ),
+          child: _TipsFutureList(
+            header: AppCard(
+              gradient: AppColors.violetGradient,
+              onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const QuizScreen())),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Carbon quiz',
+                            style: Theme.of(context).textTheme.titleLarge?.copyWith(color: Colors.white)),
+                        const SizedBox(height: 4),
+                        Text('5 quick questions · +10 pts',
+                            style: TextStyle(color: Colors.white.withValues(alpha: 0.85))),
+                        const SizedBox(height: 14),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                          decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(100)),
+                          child: const Text('Start quiz',
+                              style: TextStyle(color: Color(0xFF7B61E8), fontWeight: FontWeight.w800)),
+                        ),
+                      ],
                     ),
-                    const Icon(Icons.psychology_alt_rounded, size: 72, color: Colors.white),
-                  ],
-                ),
+                  ),
+                  const Icon(Icons.psychology_alt_rounded, size: 72, color: Colors.white),
+                ],
               ),
-              const SectionHeader('Guides & tips'),
-              ..._tipTiles(context),
-            ],
+            ),
           ),
         ),
       ),
+    );
+  }
+}
+
+class _TipsFutureList extends StatefulWidget {
+  const _TipsFutureList({required this.header});
+  final Widget header;
+
+  @override
+  State<_TipsFutureList> createState() => _TipsFutureListState();
+}
+
+class _TipsFutureListState extends State<_TipsFutureList> {
+  Future<List<Tip>>? _future;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _future ??= AppScope.read(context).fetchTips();
+  }
+
+  void _reload() {
+    setState(() {
+      _future = AppScope.read(context).fetchTips();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<List<Tip>>(
+      future: _future,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const LoadingState(message: 'Loading guides…');
+        }
+        if (snapshot.hasError) {
+          return ErrorState(
+            title: 'Could not load guides',
+            message: '${snapshot.error}',
+            onRetry: _reload,
+          );
+        }
+        final tips = snapshot.data ?? [];
+        return ListView(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+          children: [
+            widget.header,
+            const SectionHeader('Guides & tips'),
+            if (tips.isEmpty)
+              const EmptyState(
+                icon: Icons.menu_book_outlined,
+                title: 'No guides available',
+                message: 'Sustainability guides will appear here.',
+              )
+            else
+              for (final (i, tip) in tips.indexed)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: FadeSlideIn(
+                    index: i,
+                    child: AppCard(
+                      padding: const EdgeInsets.all(16),
+                      onTap: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(builder: (_) => TipDetailScreen(tip: tip)),
+                      ),
+                      child: Row(
+                        children: [
+                          CategoryAvatar(tip.category, icon: tip.icon, size: 52),
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(tip.title, style: Theme.of(context).textTheme.titleMedium),
+                                const SizedBox(height: 4),
+                                Text(
+                                  '${tip.category == CategoryType.custom ? 'Basics' : tip.category.label} · ${tip.minutes} min read',
+                                  style: TextStyle(
+                                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const Icon(Icons.chevron_right_rounded),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+          ],
+        );
+      },
     );
   }
 }
@@ -154,7 +214,11 @@ class TipDetailScreen extends StatelessWidget {
                 flexibleSpace: FlexibleSpaceBar(
                   background: Container(
                     decoration: BoxDecoration(
-                      gradient: LinearGradient(colors: [c, c.withValues(alpha: 0.7)], begin: Alignment.topLeft, end: Alignment.bottomRight),
+                      gradient: LinearGradient(
+                        colors: [c, c.withValues(alpha: 0.7)],
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                      ),
                     ),
                     child: Center(child: Icon(tip.icon, size: 96, color: Colors.white.withValues(alpha: 0.9))),
                   ),
@@ -193,11 +257,10 @@ class _QuizScreenState extends State<QuizScreen> {
   int _score = 0;
   bool _done = false;
 
-  void _next() {
-    if (_q == SeedData.quiz.length - 1) {
-      AppScope.read(context)
-        ..quizzesCompleted += 1
-        ..refresh();
+  Future<void> _next(List<QuizQuestion> questions) async {
+    if (_q == questions.length - 1) {
+      await AppScope.read(context).incrementQuizzesCompleted();
+      if (!mounted) return;
       setState(() => _done = true);
     } else {
       setState(() {
@@ -209,22 +272,23 @@ class _QuizScreenState extends State<QuizScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final questions = AppScope.of(context).quizQuestions;
     final scheme = Theme.of(context).colorScheme;
     if (_done) {
       return Scaffold(
         appBar: AppBar(),
         body: EmptyState(
           icon: Icons.emoji_events_rounded,
-          title: 'You scored $_score / ${SeedData.quiz.length}',
+          title: 'You scored $_score / ${questions.length}',
           message: '+10 points added to your profile. Keep learning!',
           action: 'Done',
           onAction: () => Navigator.pop(context),
         ),
       );
     }
-    final q = SeedData.quiz[_q];
+    final q = questions[_q];
     return Scaffold(
-      appBar: AppBar(title: Text('Question ${_q + 1} of ${SeedData.quiz.length}')),
+      appBar: AppBar(title: Text('Question ${_q + 1} of ${questions.length}')),
       body: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 640),
@@ -234,7 +298,7 @@ class _QuizScreenState extends State<QuizScreen> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 LinearProgressIndicator(
-                  value: (_q + 1) / SeedData.quiz.length,
+                  value: (_q + 1) / questions.length,
                   borderRadius: BorderRadius.circular(10),
                   minHeight: 8,
                 ),
@@ -272,8 +336,8 @@ class _QuizScreenState extends State<QuizScreen> {
                   ),
                 const Spacer(),
                 FilledButton(
-                  onPressed: _picked == null ? null : _next,
-                  child: Text(_q == SeedData.quiz.length - 1 ? 'Finish' : 'Next question'),
+                  onPressed: _picked == null ? null : () => _next(questions),
+                  child: Text(_q == questions.length - 1 ? 'Finish' : 'Next question'),
                 ),
               ],
             ),
@@ -306,8 +370,11 @@ class _OptionTile extends StatelessWidget {
         title: Text(label, style: const TextStyle(fontWeight: FontWeight.w600)),
         trailing: state == 0
             ? null
-            : Icon(state == 1 ? Icons.check_circle_rounded : Icons.cancel_rounded, color: color,
-                semanticLabel: state == 1 ? 'Correct' : 'Incorrect'),
+            : Icon(
+                state == 1 ? Icons.check_circle_rounded : Icons.cancel_rounded,
+                color: color,
+                semanticLabel: state == 1 ? 'Correct' : 'Incorrect',
+              ),
       ),
     );
   }

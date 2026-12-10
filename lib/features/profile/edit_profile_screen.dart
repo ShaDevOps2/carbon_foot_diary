@@ -79,7 +79,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     _workMode = workModeOptions.contains(w) ? w : workModeOptions.first;
   }
 
-  void _save() {
+  Future<void> _save() async {
     if (!_form.currentState!.validate()) return;
     final s = AppScope.read(context);
     final u = s.currentUser!;
@@ -91,7 +91,8 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
       ..vehicle = _vehicle
       ..diet = _diet
       ..workMode = _workMode;
-    s.refresh();
+    await s.updateProfile(u);
+    if (!mounted) return;
     Navigator.pop(context);
     showSnack(context, 'Profile updated');
   }

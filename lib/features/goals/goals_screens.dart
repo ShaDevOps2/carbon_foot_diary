@@ -7,39 +7,99 @@ import '../../core/widgets/common.dart';
 import '../../data/app_state.dart';
 import '../../domain/models.dart';
 
-/// Goals management list and detail cards (FR-10).
-class GoalsScreen extends StatelessWidget {
+/// Goals management list loaded via [FutureBuilder] with full CRUD
+/// (Create, Read, Update, Delete) backed by SQLite (FR-10).
+class GoalsScreen extends StatefulWidget {
   const GoalsScreen({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    final s = AppScope.of(context);
-    final goals = s.goals;
+  State<GoalsScreen> createState() => _GoalsScreenState();
+}
 
+class _GoalsScreenState extends State<GoalsScreen> {
+  Future<List<Goal>>? _goalsFuture;
+  int _lastDataVersion = -1;
+  String? _lastUserId;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final s = AppScope.of(context);
+    if (_goalsFuture == null ||
+        _lastDataVersion != s.dataVersion ||
+        _lastUserId != s.currentUser?.id) {
+      _lastDataVersion = s.dataVersion;
+      _lastUserId = s.currentUser?.id;
+      _goalsFuture = s.fetchMyGoals();
+    }
+  }
+
+  void _reload() {
+    setState(() {
+      _goalsFuture = AppScope.read(context).fetchMyGoals();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Emission Goals')),
       floatingActionButton: FloatingActionButton.extended(
         icon: const Icon(Icons.add_rounded),
         label: const Text('New Goal'),
-        onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const CreateGoalScreen())),
+        onPressed: () => Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const CreateGoalScreen()),
+        ),
       ),
       body: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 860),
-          child: goals.isEmpty
-              ? EmptyState(
+          child: FutureBuilder<List<Goal>>(
+            future: _goalsFuture,
+            builder: (context, snapshot) {
+              // 1. LOADING STATE
+              if (snapshot.connectionState == ConnectionState.waiting) {
+                return const LoadingState(message: 'Loading your goals…');
+              }
+
+              // 2. ERROR STATE
+              if (snapshot.hasError) {
+                return ErrorState(
+                  title: 'Could not load goals',
+                  message: '${snapshot.error}',
+                  onRetry: _reload,
+                );
+              }
+
+              final goals = snapshot.data ?? [];
+
+              // 3. EMPTY STATE
+              if (goals.isEmpty) {
+                return EmptyState(
                   icon: Icons.flag_outlined,
                   title: 'No goals set yet',
                   message: 'Set reduction targets to stay motivated and track improvements.',
                   action: 'Set your first goal',
-                  onAction: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const CreateGoalScreen())),
-                )
-              : ListView.separated(
+                  onAction: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const CreateGoalScreen()),
+                  ),
+                );
+              }
+
+              // 4. DATA STATE
+              return RefreshIndicator(
+                onRefresh: () async => _reload(),
+                child: ListView.separated(
                   padding: const EdgeInsets.fromLTRB(20, 8, 20, 100),
                   itemCount: goals.length,
                   separatorBuilder: (_, _) => const SizedBox(height: 14),
                   itemBuilder: (_, i) => GoalCard(goal: goals[i], showActions: true),
                 ),
+              );
+            },
+          ),
         ),
       ),
     );
@@ -74,7 +134,11 @@ class GoalCard extends StatelessWidget {
                     const SizedBox(height: 2),
                     Text(
                       '${goal.period.name.toUpperCase()} · ${goal.category?.label ?? "All categories"}',
-                      style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant, fontSize: 12, fontWeight: FontWeight.w600),
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ],
                 ),
@@ -87,8 +151,13 @@ class GoalCard extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text('Current: ${Fmt.kgShort(actual)} kg', style: const TextStyle(fontWeight: FontWeight.w700)),
-              Text('Target: ${Fmt.kgShort(goal.target)} kg',
-                  style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant, fontWeight: FontWeight.w600)),
+              Text(
+                'Target: ${Fmt.kgShort(goal.target)} kg',
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
             ],
           ),
           const SizedBox(height: 8),
@@ -107,7 +176,15 @@ class GoalCard extends StatelessWidget {
                 style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant, fontSize: 12),
               ),
               const Spacer(),
-              if (showActions)
+              if (showActions) ...[
+                IconButton(
+                  tooltip: 'Edit goal',
+                  icon: const Icon(Icons.edit_outlined, size: 20),
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => CreateGoalScreen(existing: goal)),
+                  ),
+                ),
                 IconButton(
                   tooltip: 'Delete goal',
                   icon: const Icon(Icons.delete_outline_rounded, size: 20, color: AppColors.coral),
@@ -119,9 +196,14 @@ class GoalCard extends StatelessWidget {
                       confirm: 'Delete',
                       destructive: true,
                     );
-                    if (ok) s.deleteGoal(goal);
+                    if (ok && context.mounted) {
+                      await s.deleteGoal(goal);
+                      if (!context.mounted) return;
+                      showSnack(context, 'Goal deleted');
+                    }
                   },
                 ),
+              ],
             ],
           ),
         ],
@@ -131,7 +213,8 @@ class GoalCard extends StatelessWidget {
 }
 
 class CreateGoalScreen extends StatefulWidget {
-  const CreateGoalScreen({super.key});
+  const CreateGoalScreen({super.key, this.existing});
+  final Goal? existing;
 
   @override
   State<CreateGoalScreen> createState() => _CreateGoalScreenState();
@@ -139,47 +222,86 @@ class CreateGoalScreen extends StatefulWidget {
 
 class _CreateGoalScreenState extends State<CreateGoalScreen> {
   final _form = GlobalKey<FormState>();
-  final _name = TextEditingController();
-  final _target = TextEditingController();
-  GoalPeriod _period = GoalPeriod.weekly;
+  late final TextEditingController _name;
+  late final TextEditingController _target;
+  late GoalPeriod _period;
   CategoryType? _category;
+  bool _saving = false;
 
-  void _save() {
-    if (!_form.currentState!.validate()) return;
-    final s = AppScope.read(context);
-    final now = DateTime.now();
-    final today = AppState.dayOf(now);
-    final DateTime end;
-    switch (_period) {
-      case GoalPeriod.daily:
-        end = today;
-        break;
-      case GoalPeriod.weekly:
-        end = today.add(const Duration(days: 6));
-        break;
-      case GoalPeriod.monthly:
-        end = DateTime(today.year, today.month + 1, 0);
-        break;
+  bool get _isEditing => widget.existing != null;
+
+  @override
+  void initState() {
+    super.initState();
+    final e = widget.existing;
+    _name = TextEditingController(text: e?.name ?? '');
+    _target = TextEditingController(text: e != null ? e.target.toString() : '');
+    _period = e?.period ?? GoalPeriod.weekly;
+    _category = e?.category;
+  }
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _target.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (_saving || !_form.currentState!.validate()) return;
+    setState(() => _saving = true);
+    try {
+      final s = AppScope.read(context);
+      final today = widget.existing?.start ?? AppState.dayOf(DateTime.now());
+      final DateTime end;
+      switch (_period) {
+        case GoalPeriod.daily:
+          end = today;
+          break;
+        case GoalPeriod.weekly:
+          end = today.add(const Duration(days: 6));
+          break;
+        case GoalPeriod.monthly:
+          end = DateTime(today.year, today.month + 1, 0);
+          break;
+      }
+      final targetVal = double.parse(_target.text);
+      final goal = widget.existing != null
+          ? (widget.existing!
+            ..name = _name.text.trim()
+            ..period = _period
+            ..baseline = targetVal * 1.25
+            ..target = targetVal
+            ..start = today
+            ..end = end
+            ..category = _category)
+          : Goal(
+              id: 'g${DateTime.now().microsecondsSinceEpoch}',
+              userId: s.currentUser!.id,
+              name: _name.text.trim(),
+              period: _period,
+              baseline: targetVal * 1.25,
+              target: targetVal,
+              start: today,
+              end: end,
+              category: _category,
+            );
+
+      await s.saveGoal(goal);
+      if (!mounted) return;
+      Navigator.pop(context);
+      showSnack(context, _isEditing ? 'Goal updated!' : 'Goal created!');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+      showSnack(context, 'Failed to save goal: $e', icon: Icons.error_outline_rounded);
     }
-    final targetVal = double.parse(_target.text);
-    s.saveGoal(Goal(
-      id: 'g${DateTime.now().microsecondsSinceEpoch}',
-      name: _name.text.trim(),
-      period: _period,
-      baseline: targetVal * 1.25,
-      target: targetVal,
-      start: today,
-      end: end,
-      category: _category,
-    ));
-    Navigator.pop(context);
-    showSnack(context, 'Goal created!');
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Set reduction goal')),
+      appBar: AppBar(title: Text(_isEditing ? 'Edit reduction goal' : 'Set reduction goal')),
       body: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 640),
@@ -237,8 +359,8 @@ class _CreateGoalScreenState extends State<CreateGoalScreen> {
                 ),
                 const SizedBox(height: 32),
                 FilledButton(
-                  onPressed: _save,
-                  child: const Text('Save Goal'),
+                  onPressed: _saving ? null : _save,
+                  child: Text(_isEditing ? 'Update Goal' : 'Save Goal'),
                 ),
               ],
             ),

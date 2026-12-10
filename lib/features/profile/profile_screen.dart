@@ -3,7 +3,6 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/widgets/common.dart';
 import '../../data/app_state.dart';
-import '../../data/seed_data.dart';
 import '../feedback/feedback_screen.dart';
 import '../learn/learn_screens.dart';
 import 'edit_profile_screen.dart';
@@ -124,7 +123,7 @@ class ProfileScreen extends StatelessWidget {
                         ],
                       ),
                       const SizedBox(height: 12),
-                      Text('${earned.length} / ${SeedData.achievements.length}',
+                      Text('${earned.length} / ${s.achievements.length}',
                           style: t.headlineSmall?.copyWith(fontWeight: FontWeight.w900)),
                       Text('Badges earned',
                           style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant, fontSize: 12)),

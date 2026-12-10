@@ -11,13 +11,41 @@ import '../goals/goals_screens.dart';
 import '../notifications/notifications_screen.dart';
 import '../recommendations/recommendations_screen.dart';
 
-/// Home dashboard (FR-07).
-class DashboardScreen extends StatelessWidget {
+/// Home dashboard (FR-07), loading recent entries from SQLite via [FutureBuilder].
+class DashboardScreen extends StatefulWidget {
   const DashboardScreen({super.key, required this.onSeeDiary, required this.onSeeInsights});
   final VoidCallback onSeeDiary;
   final VoidCallback onSeeInsights;
 
   static const dailyBudget = 10.0;
+
+  @override
+  State<DashboardScreen> createState() => _DashboardScreenState();
+}
+
+class _DashboardScreenState extends State<DashboardScreen> {
+  Future<List<DiaryEntry>>? _entriesFuture;
+  int _lastDataVersion = -1;
+  String? _lastUserId;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final s = AppScope.of(context);
+    if (_entriesFuture == null ||
+        _lastDataVersion != s.dataVersion ||
+        _lastUserId != s.currentUser?.id) {
+      _lastDataVersion = s.dataVersion;
+      _lastUserId = s.currentUser?.id;
+      _entriesFuture = s.fetchMyEntries();
+    }
+  }
+
+  void _reload() {
+    setState(() {
+      _entriesFuture = AppScope.read(context).fetchMyEntries();
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -31,7 +59,6 @@ class DashboardScreen extends StatelessWidget {
     final labels = [for (var i = 6; i >= 0; i--) Fmt.weekday(now.subtract(Duration(days: i))).substring(0, 1)];
     final monthBreak = s.breakdown(s.monthStart, now.add(const Duration(days: 1)));
     final top = monthBreak.entries.isEmpty ? null : monthBreak.entries.first;
-    final recent = s.myEntries.take(4).toList();
     final recs = s.recommendations;
 
     return Scaffold(
@@ -46,7 +73,7 @@ class DashboardScreen extends StatelessWidget {
                   initials: user.initials,
                   today: s.todayTotal,
                   yesterday: s.yesterdayTotal,
-                  budget: dailyBudget,
+                  budget: DashboardScreen.dailyBudget,
                   streak: s.streak,
                   unread: unread,
                   onBell: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const NotificationsScreen())),
@@ -86,7 +113,7 @@ class DashboardScreen extends StatelessWidget {
                     ]),
                     const SectionHeader('Last 7 days'),
                     AppCard(
-                      onTap: onSeeInsights,
+                      onTap: widget.onSeeInsights,
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -102,7 +129,12 @@ class DashboardScreen extends StatelessWidget {
                             ]),
                           ]),
                           const SizedBox(height: 16),
-                          TrendLineChart(values: week, labels: labels, target: dailyBudget, height: 150),
+                          TrendLineChart(
+                            values: week,
+                            labels: labels,
+                            target: DashboardScreen.dailyBudget,
+                            height: 150,
+                          ),
                         ],
                       ),
                     ),
@@ -110,13 +142,36 @@ class DashboardScreen extends StatelessWidget {
                       const SectionHeader('Top category this month'),
                       _TopCategoryCard(category: top.key, value: top.value, total: s.monthTotal),
                     ],
-                    if (s.goals.isNotEmpty) ...[
-                      SectionHeader('Goals', action: 'See all',
-                          onAction: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const GoalsScreen()))),
-                      GoalCard(goal: s.goals.first),
-                    ],
-                    SectionHeader('Suggested for you', action: 'More',
-                        onAction: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const RecommendationsScreen()))),
+                    SectionHeader(
+                      'Goals',
+                      action: 'See all',
+                      onAction: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const GoalsScreen())),
+                    ),
+                    if (s.goals.isNotEmpty)
+                      GoalCard(goal: s.goals.first)
+                    else
+                      AppCard(
+                        onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const GoalsScreen())),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.flag_outlined, color: AppColors.forest),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Text(
+                                'Set a reduction goal to track your target footprint.',
+                                style: TextStyle(color: scheme.onSurfaceVariant),
+                              ),
+                            ),
+                            const Icon(Icons.chevron_right_rounded),
+                          ],
+                        ),
+                      ),
+                    SectionHeader(
+                      'Suggested for you',
+                      action: 'More',
+                      onAction: () =>
+                          Navigator.push(context, MaterialPageRoute(builder: (_) => const RecommendationsScreen())),
+                    ),
                     SizedBox(
                       height: 168,
                       child: ListView.separated(
@@ -127,21 +182,48 @@ class DashboardScreen extends StatelessWidget {
                         itemBuilder: (_, i) => SizedBox(width: 260, child: RecommendationCard(rec: recs[i], compact: true)),
                       ),
                     ),
-                    SectionHeader('Recent entries', action: 'View diary', onAction: onSeeDiary),
-                    if (recent.isEmpty)
-                      const EmptyState(icon: Icons.edit_note_rounded, title: 'No entries yet', message: 'Tap the + button to log your first activity.')
-                    else
-                      for (final (i, e) in recent.indexed)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 10),
-                          child: FadeSlideIn(
-                            index: i,
-                            child: EntryTile(
-                              entry: e,
-                              onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => EntryDetailScreen(entry: e))),
-                            ),
-                          ),
-                        ),
+                    SectionHeader('Recent entries', action: 'View diary', onAction: widget.onSeeDiary),
+                    FutureBuilder<List<DiaryEntry>>(
+                      future: _entriesFuture,
+                      builder: (context, snapshot) {
+                        if (snapshot.connectionState == ConnectionState.waiting) {
+                          return const LoadingState(message: 'Loading recent entries…');
+                        }
+                        if (snapshot.hasError) {
+                          return ErrorState(
+                            title: 'Could not load entries',
+                            message: '${snapshot.error}',
+                            onRetry: _reload,
+                          );
+                        }
+                        final recent = (snapshot.data ?? []).take(4).toList();
+                        if (recent.isEmpty) {
+                          return const EmptyState(
+                            icon: Icons.edit_note_rounded,
+                            title: 'No entries yet',
+                            message: 'Tap the + button to log your first activity.',
+                          );
+                        }
+                        return Column(
+                          children: [
+                            for (final (i, e) in recent.indexed)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 10),
+                                child: FadeSlideIn(
+                                  index: i,
+                                  child: EntryTile(
+                                    entry: e,
+                                    onTap: () => Navigator.push(
+                                      context,
+                                      MaterialPageRoute(builder: (_) => EntryDetailScreen(entry: e)),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        );
+                      },
+                    ),
                     const SizedBox(height: 12),
                     const EstimateNote(),
                   ],

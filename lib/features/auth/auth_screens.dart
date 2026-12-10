@@ -144,9 +144,12 @@ class _LoginScreenState extends State<LoginScreen> {
       _loading = true;
       _error = null;
     });
-    await Future.delayed(const Duration(milliseconds: 600));
+    final err = await AppScope.read(context).login(
+      _email.text,
+      _password.text,
+      remember: _remember,
+    );
     if (!mounted) return;
-    final err = AppScope.read(context).login(_email.text, _password.text, remember: _remember);
     setState(() {
       _loading = false;
       _error = err;
@@ -155,9 +158,14 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   void _fillDemo(bool admin) {
-    _email.text = admin ? 'admin@cfootnote.app' : 'user@cfootnote.app';
-    _password.text = admin ? 'Admin@1234' : 'Demo@1234';
-    setState(() {});
+    final account = AppScope.read(context).demoAccount(admin: admin);
+    if (account == null) {
+      setState(() => _error = 'No ${admin ? "admin" : "user"} account found in database.');
+      return;
+    }
+    _email.text = account.email;
+    _password.text = account.password;
+    setState(() => _error = null);
   }
 
   @override
@@ -323,20 +331,21 @@ class _RegisterScreenState extends State<RegisterScreen> {
   bool _obscure = true;
   String? _error;
 
-  void _submit() {
+  Future<void> _submit() async {
     setState(() => _error = null);
     if (!_form.currentState!.validate()) return;
     if (!_terms) {
       setState(() => _error = 'Please accept the Terms and Privacy Policy.');
       return;
     }
-    final err = AppScope.read(context).register(
+    final err = await AppScope.read(context).register(
       name: _name.text,
       email: _email.text,
       password: _password.text,
       country: _country,
       metric: _metric,
     );
+    if (!mounted) return;
     if (err != null) {
       setState(() => _error = err);
       return;

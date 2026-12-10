@@ -1,18 +1,26 @@
-import 'dart:math';
-
 import 'package:material_ui/material_ui.dart';
 
 import '../core/theme/app_colors.dart';
 import '../domain/carbon_calculator.dart';
 import '../domain/models.dart';
+import 'database_helper.dart';
 import 'seed_data.dart';
 
-/// Central in-memory store for the app. A REST-backed repository can replace
-/// this later without changing the UI layer.
+/// Application state backed by SQLite through [DatabaseHelper].
+///
+/// Every persistent read and write delegates to [DatabaseHelper] — no SQL
+/// exists in this class or in any UI widget.
 class AppState extends ChangeNotifier {
-  AppState() {
-    _seed();
-  }
+  AppState({DatabaseHelper? db}) : _db = db ?? DatabaseHelper.instance;
+
+  final DatabaseHelper _db;
+
+  bool _initialized = false;
+  bool get initialized => _initialized;
+
+  /// Incremented after any persistent mutation so [FutureBuilder] screens
+  /// know when to re-query SQLite.
+  int dataVersion = 0;
 
   // ---------------- Session & settings ----------------
   final List<AppUser> users = [];
@@ -33,26 +41,215 @@ class AppState extends ChangeNotifier {
     'Weekly summary': true,
   };
 
-  // ---------------- Data ----------------
-  final List<EmissionFactor> factors = SeedData.factors();
+  // ---------------- Cached SQLite data ----------------
+  final List<EmissionFactor> factors = [];
   final List<DiaryEntry> entries = [];
   final List<Goal> goals = [];
-  final List<Challenge> challenges = SeedData.challenges();
+  final List<Challenge> challenges = [];
+  final List<Tip> tips = [];
   final List<AppNotification> notifications = [];
   final List<FeedbackItem> feedback = [];
   final List<AuditLog> auditLogs = [];
   final Set<CategoryType> inactiveCategories = {};
-  int quizzesCompleted = 1;
+  int quizzesCompleted = 0;
+
+  // Reference catalogues exposed to UI without hard-coding in screens
+  List<Achievement> get achievements => SeedData.achievements;
+  List<QuizQuestion> get quizQuestions => SeedData.quiz;
 
   bool get isAdmin => currentUser?.role == UserRole.admin;
   bool get isMetric => currentUser?.metric ?? true;
 
-  void toggleTheme() {
+  /// Loads all persisted state from SQLite on app startup.
+  Future<void> initialize() async {
+    final loadedUsers = await _db.getAllUsers();
+    final loadedFactors = await _db.getAllEmissionFactors();
+    final loadedEntries = await _db.getAllDiaryEntries();
+    final loadedFeedback = await _db.getAllFeedback();
+    final loadedLogs = await _db.getAllAuditLogs();
+    final loadedChallenges = await _db.getAllChallenges();
+    final loadedTips = await _db.getAllTips();
+    final prefs = await _db.getAllPrefs();
+
+    users
+      ..clear()
+      ..addAll(loadedUsers);
+    factors
+      ..clear()
+      ..addAll(loadedFactors);
+    entries
+      ..clear()
+      ..addAll(loadedEntries);
+    feedback
+      ..clear()
+      ..addAll(loadedFeedback);
+    auditLogs
+      ..clear()
+      ..addAll(loadedLogs);
+    challenges
+      ..clear()
+      ..addAll(loadedChallenges);
+    tips
+      ..clear()
+      ..addAll(loadedTips);
+
+    themeMode = prefs['theme_mode'] == 'dark' ? ThemeMode.dark : ThemeMode.light;
+    pushEnabled = (prefs['push_enabled'] ?? '1') == '1';
+    emailEnabled = (prefs['email_enabled'] ?? '0') == '1';
+    quizzesCompleted = int.tryParse(prefs['quizzes_completed'] ?? '0') ?? 0;
+
+    final remH = int.tryParse(prefs['reminder_hour'] ?? '20') ?? 20;
+    final remM = int.tryParse(prefs['reminder_minute'] ?? '30') ?? 30;
+    reminderTime = TimeOfDay(hour: remH, minute: remM);
+
+    inactiveCategories.clear();
+    final inactiveRaw = prefs['inactive_categories'] ?? '';
+    if (inactiveRaw.isNotEmpty) {
+      for (final name in inactiveRaw.split(',')) {
+        if (name.isNotEmpty) inactiveCategories.add(CategoryType.fromName(name));
+      }
+    }
+
+    final savedUserId = prefs['current_user_id'];
+    if (savedUserId != null && savedUserId.isNotEmpty) {
+      final restored = await _db.getUserById(savedUserId);
+      if (restored != null && restored.status == AccountStatus.active) {
+        currentUser = restored;
+        await _loadUserScopedData(restored.id);
+      }
+    }
+
+    _initialized = true;
+    dataVersion++;
+    notifyListeners();
+  }
+
+  Future<void> _loadUserScopedData(String userId) async {
+    final loadedGoals = await _db.getGoalsForUser(userId);
+    final loadedNotifs = await _db.getNotificationsForUser(userId);
+    goals
+      ..clear()
+      ..addAll(loadedGoals);
+    notifications
+      ..clear()
+      ..addAll(loadedNotifs);
+  }
+
+  void _bump() {
+    dataVersion++;
+    notifyListeners();
+  }
+
+  Future<void> toggleTheme() async {
     themeMode = themeMode == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark;
+    await _db.setPref('theme_mode', themeMode == ThemeMode.dark ? 'dark' : 'light');
+    notifyListeners();
+  }
+
+  Future<void> saveSettings() async {
+    await _db.setPref('push_enabled', pushEnabled ? '1' : '0');
+    await _db.setPref('email_enabled', emailEnabled ? '1' : '0');
+    await _db.setPref('reminder_hour', '${reminderTime.hour}');
+    await _db.setPref('reminder_minute', '${reminderTime.minute}');
+    final u = currentUser;
+    if (u != null) {
+      await _db.updateUser(u);
+    }
+    notifyListeners();
+  }
+
+  Future<void> incrementQuizzesCompleted() async {
+    quizzesCompleted += 1;
+    await _db.setPref('quizzes_completed', '$quizzesCompleted');
     notifyListeners();
   }
 
   void refresh() => notifyListeners();
+
+  // ---------------- FutureBuilder Read Queries (Direct SQLite) ----------------
+
+  Future<List<DiaryEntry>> fetchMyEntries() async {
+    final uid = currentUser?.id;
+    if (uid == null) return [];
+    final rows = await _db.getDiaryEntriesForUser(uid);
+    entries.removeWhere((e) => e.userId == uid);
+    entries.addAll(rows);
+    return rows;
+  }
+
+  Future<List<Goal>> fetchMyGoals() async {
+    final uid = currentUser?.id;
+    if (uid == null) return [];
+    final rows = await _db.getGoalsForUser(uid);
+    goals
+      ..clear()
+      ..addAll(rows);
+    return rows;
+  }
+
+  Future<List<AppNotification>> fetchMyNotifications() async {
+    final uid = currentUser?.id;
+    if (uid == null) return [];
+    final rows = await _db.getNotificationsForUser(uid);
+    notifications
+      ..clear()
+      ..addAll(rows);
+    return rows;
+  }
+
+  Future<List<FeedbackItem>> fetchMyFeedback() async {
+    final uid = currentUser?.id;
+    if (uid == null) return [];
+    return _db.getFeedbackForUser(uid);
+  }
+
+  Future<List<FeedbackItem>> fetchAllFeedback() async {
+    final rows = await _db.getAllFeedback();
+    feedback
+      ..clear()
+      ..addAll(rows);
+    return rows;
+  }
+
+  Future<List<AppUser>> fetchAllUsers() async {
+    final rows = await _db.getAllUsers();
+    users
+      ..clear()
+      ..addAll(rows);
+    return rows;
+  }
+
+  Future<List<AuditLog>> fetchAuditLogs() async {
+    final rows = await _db.getAllAuditLogs();
+    auditLogs
+      ..clear()
+      ..addAll(rows);
+    return rows;
+  }
+
+  Future<List<Challenge>> fetchChallenges() async {
+    final rows = await _db.getAllChallenges();
+    challenges
+      ..clear()
+      ..addAll(rows);
+    return rows;
+  }
+
+  Future<List<Tip>> fetchTips() async {
+    final rows = await _db.getAllTips();
+    tips
+      ..clear()
+      ..addAll(rows);
+    return rows;
+  }
+
+  /// Looks up a demo account stored in SQLite (used by Login quick-fill chips).
+  AppUser? demoAccount({required bool admin}) {
+    final targetRole = admin ? UserRole.admin : UserRole.user;
+    return users
+        .where((u) => u.role == targetRole && u.status == AccountStatus.active)
+        .firstOrNull;
+  }
 
   // ---------------- Auth (FR-01, FR-02) ----------------
   int? get lockSecondsLeft {
@@ -61,11 +258,12 @@ class AppState extends ChangeNotifier {
     return s > 0 ? s : null;
   }
 
-  /// Returns null on success, or an error message.
-  String? login(String email, String password, {bool remember = true}) {
+  /// Authenticates against SQLite `users` table. Returns null on success,
+  /// or a human-readable error message.
+  Future<String?> login(String email, String password, {bool remember = true}) async {
     final lock = lockSecondsLeft;
     if (lock != null) return 'Too many attempts. Try again in ${lock}s.';
-    final user = users.where((u) => u.email.toLowerCase() == email.trim().toLowerCase()).firstOrNull;
+    final user = await _db.getUserByEmail(email);
     if (user == null || user.password != password) {
       _failedLogins++;
       if (_failedLogins >= 5) {
@@ -79,46 +277,89 @@ class AppState extends ChangeNotifier {
     _failedLogins = 0;
     rememberMe = remember;
     currentUser = user;
-    notifyListeners();
+
+    // Refresh cached lists from SQLite
+    final allEntries = await _db.getAllDiaryEntries();
+    entries
+      ..clear()
+      ..addAll(allEntries);
+    await _loadUserScopedData(user.id);
+
+    if (remember) {
+      await _db.setPref('current_user_id', user.id);
+    } else {
+      await _db.removePref('current_user_id');
+    }
+
+    _bump();
     return null;
   }
 
-  String? register({
+  Future<String?> register({
     required String name,
     required String email,
     required String password,
     required String country,
     required bool metric,
-  }) {
-    if (users.any((u) => u.email.toLowerCase() == email.trim().toLowerCase())) {
+  }) async {
+    final existing = await _db.getUserByEmail(email);
+    if (existing != null) {
       return 'An account with this email already exists.';
     }
     final user = AppUser(
-      id: 'u${users.length + 1}',
+      id: 'u${DateTime.now().microsecondsSinceEpoch}',
       name: name.trim(),
       email: email.trim(),
       password: password,
       country: country,
       metric: metric,
     );
+    await _db.insertUser(user);
     users.add(user);
     currentUser = user;
-    notifyListeners();
+    goals.clear();
+    notifications.clear();
+    await _db.setPref('current_user_id', user.id);
+    _bump();
     return null;
   }
 
-  void logout() {
-    currentUser = null;
+  Future<void> updateProfile(AppUser updated) async {
+    await _db.updateUser(updated);
+    final idx = users.indexWhere((u) => u.id == updated.id);
+    if (idx >= 0) users[idx] = updated;
+    if (currentUser?.id == updated.id) currentUser = updated;
+    _bump();
+  }
+
+  Future<void> changePassword(String newPassword) async {
+    final u = currentUser;
+    if (u == null) return;
+    u.password = newPassword;
+    await _db.updateUser(u);
     notifyListeners();
   }
 
-  void deleteAccount() {
+  Future<void> logout() async {
+    currentUser = null;
+    goals.clear();
+    notifications.clear();
+    await _db.removePref('current_user_id');
+    _bump();
+  }
+
+  Future<void> deleteAccount() async {
     final u = currentUser;
     if (u == null) return;
     u.status = AccountStatus.pendingDeletion;
+    await _db.updateUser(u);
+    await _db.deleteDiaryEntriesForUser(u.id);
     entries.removeWhere((e) => e.userId == u.id);
+    goals.clear();
+    notifications.clear();
     currentUser = null;
-    notifyListeners();
+    await _db.removePref('current_user_id');
+    _bump();
   }
 
   // ---------------- Catalogue ----------------
@@ -130,14 +371,15 @@ class AppState extends ChangeNotifier {
   EmissionFactor? factorFor(String activityId) =>
       factors.where((f) => f.activityId == activityId && f.active).firstOrNull;
 
-  // ---------------- Diary (FR-04, FR-05) ----------------
+  // ---------------- Diary CRUD (FR-04, FR-05) ----------------
   List<DiaryEntry> get myEntries {
     final id = currentUser?.id;
     return entries.where((e) => e.userId == id).toList()
       ..sort((a, b) => b.date.compareTo(a.date));
   }
 
-  DiaryEntry addEntry({
+  /// CREATE: Persists a new [DiaryEntry] to SQLite and updates state.
+  Future<DiaryEntry> addEntry({
     required Activity? activity,
     required CategoryType category,
     required String description,
@@ -149,7 +391,7 @@ class AppState extends ChangeNotifier {
     int passengers = 1,
     bool roundTrip = false,
     double renewable = 0,
-  }) {
+  }) async {
     final f = activity == null ? null : factorFor(activity.id);
     final factorValue = customFactor ?? f?.value ?? 0;
     final emission = CarbonCalculator.calculate(
@@ -178,38 +420,61 @@ class AppState extends ChangeNotifier {
       notes: notes,
       isUserFactor: customFactor != null,
     );
+    await _db.insertDiaryEntry(entry);
     entries.add(entry);
-    _maybeNotifyFirstEntry();
-    notifyListeners();
+    await _maybeNotifyFirstEntry();
+    _bump();
     return entry;
   }
 
-  void updateEntry(DiaryEntry e, {required double quantity, required DateTime date, required String notes}) {
+  /// UPDATE: Updates an existing [DiaryEntry] in SQLite.
+  Future<void> updateEntry(
+    DiaryEntry e, {
+    String? description,
+    required double quantity,
+    required DateTime date,
+    required String notes,
+  }) async {
+    if (description != null && description.trim().isNotEmpty) {
+      e.description = description.trim();
+    }
     e
       ..quantity = quantity
       ..date = date
       ..notes = notes
-      ..emission = CarbonCalculator.calculate(quantity: quantity, unit: e.unit, factor: e.factorValue)
+      ..emission = CarbonCalculator.calculate(
+        quantity: quantity,
+        unit: e.unit,
+        factor: e.factorValue,
+      )
       ..updatedAt = DateTime.now();
-    notifyListeners();
+    await _db.updateDiaryEntry(e);
+    _bump();
   }
 
-  /// Re-applies the latest active factor (user-initiated only).
-  void recalculateWithLatest(DiaryEntry e) {
+  /// UPDATE: Re-applies the latest active factor (user-initiated only) and persists to SQLite.
+  Future<void> recalculateWithLatest(DiaryEntry e) async {
     final f = factorFor(e.activityId);
     if (f == null) return;
     e
       ..factorId = f.id
       ..factorValue = f.value
       ..factorVersion = f.version
-      ..emission = CarbonCalculator.calculate(quantity: e.quantity, unit: e.unit, factor: f.value)
+      ..emission = CarbonCalculator.calculate(
+        quantity: e.quantity,
+        unit: e.unit,
+        factor: f.value,
+      )
       ..updatedAt = DateTime.now();
-    notifyListeners();
+    await _db.updateDiaryEntry(e);
+    _bump();
   }
 
-  void deleteEntry(DiaryEntry e) {
-    entries.remove(e);
-    notifyListeners();
+  /// DELETE: Permanently removes a [DiaryEntry] from SQLite.
+  Future<void> deleteEntry(DiaryEntry e) async {
+    await _db.deleteDiaryEntry(e.id);
+    entries.removeWhere((item) => item.id == e.id);
+    _bump();
   }
 
   // ---------------- Aggregations (FR-07, FR-08) ----------------
@@ -272,8 +537,9 @@ class AppState extends ChangeNotifier {
     return s;
   }
 
-  // ---------------- Goals (FR-10) ----------------
-  double goalActual(Goal g) => totalBetween(g.start, g.end.add(const Duration(days: 1)), category: g.category);
+  // ---------------- Goals CRUD (FR-10) ----------------
+  double goalActual(Goal g) =>
+      totalBetween(g.start, g.end.add(const Duration(days: 1)), category: g.category);
 
   GoalStatus goalStatus(Goal g) => CarbonCalculator.goalStatus(
         actual: goalActual(g),
@@ -282,23 +548,35 @@ class AppState extends ChangeNotifier {
         end: g.end.add(const Duration(days: 1)),
       );
 
-  void saveGoal(Goal g) {
-    if (!goals.contains(g)) goals.add(g);
-    notifyListeners();
+  /// CREATE / UPDATE: Persists a new or edited [Goal] to SQLite.
+  Future<void> saveGoal(Goal g) async {
+    final idx = goals.indexWhere((x) => x.id == g.id);
+    if (idx >= 0) {
+      await _db.updateGoal(g);
+      goals[idx] = g;
+    } else {
+      await _db.insertGoal(g);
+      goals.insert(0, g);
+    }
+    _bump();
   }
 
-  void deleteGoal(Goal g) {
-    goals.remove(g);
-    notifyListeners();
+  /// DELETE: Removes a [Goal] permanently from SQLite.
+  Future<void> deleteGoal(Goal g) async {
+    await _db.deleteGoal(g.id);
+    goals.removeWhere((x) => x.id == g.id);
+    _bump();
   }
 
-  // ---------------- Gamification (FR-13) ----------------
+  // ---------------- Gamification (FR-13, FR-14) ----------------
   Set<String> get earnedBadges {
     final mine = myEntries;
     final set = <String>{};
     if (mine.isNotEmpty) set.add('first');
     if (streak >= 7) set.add('streak7');
-    if (mine.where((e) => ['bicycle', 'walk', 'train'].contains(e.activityId)).length >= 5) set.add('traveller');
+    if (mine.where((e) => ['bicycle', 'walk', 'train'].contains(e.activityId)).length >= 5) {
+      set.add('traveller');
+    }
     if (mine.where((e) => e.activityId == 'recycled').length >= 5) set.add('waste');
     if (goals.any((g) => goalStatus(g) == GoalStatus.completed)) set.add('goal');
     return set;
@@ -307,7 +585,33 @@ class AppState extends ChangeNotifier {
   int get points =>
       myEntries.length * 5 +
       quizzesCompleted * 10 +
-      SeedData.achievements.where((a) => earnedBadges.contains(a.id)).fold(0, (s, a) => s + a.points);
+      SeedData.achievements
+          .where((a) => earnedBadges.contains(a.id))
+          .fold(0, (s, a) => s + a.points);
+
+  Future<void> joinChallenge(Challenge c) async {
+    c.joined = true;
+    c.progress = 0.1;
+    await _db.updateChallenge(c);
+    _bump();
+  }
+
+  // ---------------- Notifications (FR-15) ----------------
+  Future<void> markNotificationRead(AppNotification n) async {
+    n.read = true;
+    await _db.markNotificationRead(n.id);
+    _bump();
+  }
+
+  Future<void> markAllNotificationsRead() async {
+    final uid = currentUser?.id;
+    if (uid == null) return;
+    for (final n in notifications) {
+      n.read = true;
+    }
+    await _db.markAllNotificationsRead(uid);
+    _bump();
+  }
 
   // ---------------- Recommendations (FR-11) ----------------
   List<Recommendation> get recommendations {
@@ -318,39 +622,76 @@ class AppState extends ChangeNotifier {
     int count(String id) => recent.where((e) => e.activityId == id).length;
 
     if ((b[CategoryType.transport] ?? 0) > 0 && count('car_petrol') >= 5) {
-      list.add(const Recommendation(title: 'Try public transport twice a week', body: 'Car trips are your top transport source. Swapping two commutes for LRT or bus could noticeably lower your weekly total.', category: CategoryType.transport, impact: 'High impact'));
+      list.add(const Recommendation(
+          title: 'Try public transport twice a week',
+          body: 'Car trips are your top transport source. Swapping two commutes for LRT or bus could noticeably lower your weekly total.',
+          category: CategoryType.transport,
+          impact: 'High impact'));
     }
     if (count('beef') + count('lamb') >= 3) {
-      list.add(const Recommendation(title: 'Swap one red-meat meal', body: 'Replacing one beef or lamb meal with chicken or a plant-based dish is one of the easiest food swaps.', category: CategoryType.food, impact: 'High impact'));
+      list.add(const Recommendation(
+          title: 'Swap one red-meat meal',
+          body: 'Replacing one beef or lamb meal with chicken or a plant-based dish is one of the easiest food swaps.',
+          category: CategoryType.food,
+          impact: 'High impact'));
     }
     if ((b[CategoryType.electricity] ?? 0) > 20) {
-      list.add(const Recommendation(title: 'Set air-con to 25 °C', body: 'Electricity is a big slice of your footprint. A slightly warmer setting and a fan can reduce usage.', category: CategoryType.electricity, impact: 'Medium impact'));
+      list.add(const Recommendation(
+          title: 'Set air-con to 25 °C',
+          body: 'Electricity is a big slice of your footprint. A slightly warmer setting and a fan can reduce usage.',
+          category: CategoryType.electricity,
+          impact: 'Medium impact'));
     }
     if (count('food_waste') >= 2) {
-      list.add(const Recommendation(title: 'Plan meals to cut food waste', body: 'You logged food waste several times recently. A weekly meal plan and shopping list can help.', category: CategoryType.food, impact: 'Medium impact'));
+      list.add(const Recommendation(
+          title: 'Plan meals to cut food waste',
+          body: 'You logged food waste several times recently. A weekly meal plan and shopping list can help.',
+          category: CategoryType.food,
+          impact: 'Medium impact'));
     }
     if (count('plastic') >= 2) {
-      list.add(const Recommendation(title: 'Carry a reusable kit', body: 'A bottle, bag and container in your bag can reduce plastic waste entries.', category: CategoryType.waste, impact: 'Low impact'));
+      list.add(const Recommendation(
+          title: 'Carry a reusable kit',
+          body: 'A bottle, bag and container in your bag can reduce plastic waste entries.',
+          category: CategoryType.waste,
+          impact: 'Low impact'));
     }
-    list.add(const Recommendation(title: 'Take shorter showers', body: 'Cutting a few minutes from each shower saves water-heating energy.', category: CategoryType.water, impact: 'Low impact'));
+    list.add(const Recommendation(
+        title: 'Take shorter showers',
+        body: 'Cutting a few minutes from each shower saves water-heating energy.',
+        category: CategoryType.water,
+        impact: 'Low impact'));
     return list;
   }
 
   // ---------------- Feedback (FR-19) ----------------
-  void submitFeedback(String type, String subject, String description) {
-    feedback.insert(
-      0,
-      FeedbackItem(id: 'f${feedback.length + 1}', userId: currentUser?.id, type: type, subject: subject, description: description),
+  Future<void> submitFeedback(String type, String subject, String description) async {
+    final item = FeedbackItem(
+      id: 'f${DateTime.now().microsecondsSinceEpoch}',
+      userId: currentUser?.id,
+      type: type,
+      subject: subject,
+      description: description,
     );
-    notifyListeners();
+    await _db.insertFeedback(item);
+    feedback.insert(0, item);
+    _bump();
   }
 
   // ---------------- Admin (FR-06, FR-16–18) ----------------
-  void _audit(String action, String record, String prev, String next) {
-    auditLogs.insert(0, AuditLog(adminId: currentUser?.id ?? 'system', action: action, record: record, previous: prev, next: next));
+  Future<void> _audit(String action, String record, String prev, String next) async {
+    final log = AuditLog(
+      adminId: currentUser?.id ?? 'admin',
+      action: action,
+      record: record,
+      previous: prev,
+      next: next,
+    );
+    await _db.insertAuditLog(log);
+    auditLogs.insert(0, log);
   }
 
-  void updateFactor(EmissionFactor f, double value, String source) {
+  Future<void> updateFactor(EmissionFactor f, double value, String source) async {
     final prev = '${f.value} (v${f.version})';
     f
       ..value = value
@@ -358,122 +699,79 @@ class AppState extends ChangeNotifier {
       ..version = f.version + 1
       ..effectiveDate = DateTime.now()
       ..updatedAt = DateTime.now();
-    _audit('Updated emission factor', f.id, prev, '$value (v${f.version})');
-    notifyListeners();
+    await _db.updateEmissionFactor(f);
+    await _audit('Updated emission factor', f.id, prev, '$value (v${f.version})');
+    _bump();
   }
 
-  void toggleFactor(EmissionFactor f) {
+  Future<void> toggleFactor(EmissionFactor f) async {
     f.active = !f.active;
-    _audit(f.active ? 'Activated factor' : 'Deactivated factor', f.id, '${!f.active}', '${f.active}');
-    notifyListeners();
+    await _db.updateEmissionFactor(f);
+    await _audit(
+      f.active ? 'Activated factor' : 'Deactivated factor',
+      f.id,
+      '${!f.active}',
+      '${f.active}',
+    );
+    _bump();
   }
 
-  void toggleCategory(CategoryType c) {
+  Future<void> toggleCategory(CategoryType c) async {
     final wasActive = !inactiveCategories.contains(c);
     wasActive ? inactiveCategories.add(c) : inactiveCategories.remove(c);
-    _audit(wasActive ? 'Deactivated category' : 'Activated category', c.label, '$wasActive', '${!wasActive}');
-    notifyListeners();
+    await _db.setPref(
+      'inactive_categories',
+      inactiveCategories.map((e) => e.name).join(','),
+    );
+    await _audit(
+      wasActive ? 'Deactivated category' : 'Activated category',
+      c.label,
+      '$wasActive',
+      '${!wasActive}',
+    );
+    _bump();
   }
 
-  void setUserStatus(AppUser u, AccountStatus s) {
-    _audit('Changed account status', u.email, u.status.name, s.name);
+  Future<void> setUserStatus(AppUser u, AccountStatus s) async {
+    final prev = u.status.name;
     u.status = s;
-    notifyListeners();
+    await _db.updateUser(u);
+    await _audit('Changed account status', u.email, prev, s.name);
+    _bump();
   }
 
-  void setUserRole(AppUser u, UserRole r) {
-    _audit('Changed role', u.email, u.role.name, r.name);
+  Future<void> setUserRole(AppUser u, UserRole r) async {
+    final prev = u.role.name;
     u.role = r;
-    notifyListeners();
+    await _db.updateUser(u);
+    await _audit('Changed role', u.email, prev, r.name);
+    _bump();
   }
 
-  void respondFeedback(FeedbackItem f, String response, String status) {
+  Future<void> respondFeedback(FeedbackItem f, String response, String status) async {
     f
       ..response = response
       ..status = status;
-    _audit('Responded to feedback', f.id, '-', status);
-    notifyListeners();
+    await _db.updateFeedback(f);
+    await _audit('Responded to feedback', f.id, '-', status);
+    _bump();
   }
 
-  void _maybeNotifyFirstEntry() {
-    if (myEntries.length == 1) {
-      notifications.insert(0, AppNotification(title: 'Badge unlocked: First Entry', message: 'You logged your first activity. Great start!', icon: Icons.emoji_events_rounded, color: AppColors.amber, time: DateTime.now()));
+  Future<void> _maybeNotifyFirstEntry() async {
+    final uid = currentUser?.id;
+    if (uid != null && myEntries.length == 1) {
+      final n = AppNotification(
+        id: 'n_first_$uid',
+        userId: uid,
+        title: 'Badge unlocked: First Entry',
+        message: 'You logged your first activity. Great start!',
+        icon: Icons.emoji_events_rounded,
+        color: AppColors.amber,
+        time: DateTime.now(),
+      );
+      await _db.insertNotification(n);
+      notifications.insert(0, n);
     }
-  }
-
-  // ---------------- Seed ----------------
-  void _seed() {
-    users.addAll([
-      AppUser(id: 'u1', name: 'Aisyah Rahman', email: 'user@cfootnote.app', password: 'Demo@1234', createdAt: DateTime.now().subtract(const Duration(days: 120))),
-      AppUser(id: 'admin', name: 'Admin Daniel', email: 'admin@cfootnote.app', password: 'Admin@1234', role: UserRole.admin, createdAt: DateTime.now().subtract(const Duration(days: 300))),
-      AppUser(id: 'u3', name: 'Wei Jie Tan', email: 'weijie@example.com', password: 'x', createdAt: DateTime.now().subtract(const Duration(days: 40))),
-      AppUser(id: 'u4', name: 'Priya Nair', email: 'priya@example.com', password: 'x', createdAt: DateTime.now().subtract(const Duration(days: 12))),
-      AppUser(id: 'u5', name: 'Hafiz Ismail', email: 'hafiz@example.com', password: 'x', status: AccountStatus.suspended, createdAt: DateTime.now().subtract(const Duration(days: 75))),
-      AppUser(id: 'u6', name: 'Emily Wong', email: 'emily@example.com', password: 'x', status: AccountStatus.pendingDeletion, createdAt: DateTime.now().subtract(const Duration(days: 5))),
-    ]);
-
-    final rnd = Random(7);
-    final today = dayOf(DateTime.now());
-    final pattern = <(String, double, double)>[
-      ('car_petrol', 14, 10), ('train', 18, 6), ('bus', 8, 4), ('grid_elec', 6, 4),
-      ('aircon', 4, 3), ('chicken', 1, 1), ('rice', 2, 1), ('beef', 1, 0),
-      ('plant', 1, 1), ('shower', 8, 6), ('general_waste', 1.5, 1), ('recycled', 1, 1),
-      ('online_order', 1, 0), ('lpg', 0.4, 0.2), ('walk', 2, 2), ('food_waste', 0.3, 0.2),
-      ('plastic', 0.3, 0.2), ('laundry', 1, 0),
-    ];
-    for (final uid in ['u1', 'u3', 'u4']) {
-      for (var d = 0; d < 75; d++) {
-        final date = today.subtract(Duration(days: d)).add(Duration(hours: 8 + rnd.nextInt(10)));
-        for (final (id, base, spread) in pattern) {
-          if (rnd.nextDouble() > 0.42) continue;
-          final a = activity(id)!;
-          final f = factorFor(id)!;
-          final qty = double.parse((base + rnd.nextDouble() * spread).toStringAsFixed(1));
-          entries.add(DiaryEntry(
-            id: 's$uid$d$id',
-            userId: uid,
-            activityId: id,
-            category: a.category,
-            description: a.name,
-            quantity: qty,
-            unit: a.unit,
-            factorId: f.id,
-            factorValue: f.value,
-            factorVersion: f.version,
-            emission: CarbonCalculator.calculate(quantity: qty, unit: a.unit, factor: f.value),
-            avoided: id == 'recycled' ? qty * 0.5 : 0,
-            date: date,
-            createdAt: date,
-            updatedAt: date,
-          ));
-        }
-      }
-    }
-
-    goals.addAll([
-      Goal(id: 'g1', name: 'Weekly footprint under 60 kg', period: GoalPeriod.weekly, baseline: 72, target: 60, start: weekStart, end: weekStart.add(const Duration(days: 6))),
-      Goal(id: 'g2', name: 'Cut transport this month', period: GoalPeriod.monthly, category: CategoryType.transport, baseline: 140, target: 110, start: monthStart, end: DateTime(monthStart.year, monthStart.month + 1, 0)),
-      Goal(id: 'g3', name: 'Daily budget 9 kg', period: GoalPeriod.daily, baseline: 11, target: 9, start: today, end: today),
-    ]);
-
-    final now = DateTime.now();
-    notifications.addAll([
-      AppNotification(title: 'Time to log your day', message: 'Take 30 seconds to record today\'s activities.', icon: Icons.edit_calendar_rounded, color: AppColors.forest, time: now.subtract(const Duration(hours: 1))),
-      AppNotification(title: 'Goal check-in', message: 'You\'re on track for "Weekly footprint under 60 kg". Keep going!', icon: Icons.flag_rounded, color: AppColors.success, time: now.subtract(const Duration(hours: 20))),
-      AppNotification(title: 'Car-Free Week: day 4', message: 'You\'re over halfway through the challenge.', icon: Icons.no_crash_rounded, color: AppColors.sky, time: now.subtract(const Duration(days: 1, hours: 3)), read: true),
-      AppNotification(title: 'Your weekly summary is ready', message: 'Last week you emitted 8% less than the week before.', icon: Icons.insights_rounded, color: AppColors.waste, time: now.subtract(const Duration(days: 3)), read: true),
-    ]);
-
-    feedback.addAll([
-      FeedbackItem(id: 'f1', userId: 'u3', type: 'Calculation concern', subject: 'Grid factor seems high', description: 'Is the electricity factor for Malaysia up to date?', createdAt: now.subtract(const Duration(days: 2))),
-      FeedbackItem(id: 'f2', userId: 'u4', type: 'Feature suggestion', subject: 'Add carpool option', description: 'Would love to split car emissions with friends automatically.', createdAt: now.subtract(const Duration(days: 4)), status: 'In review'),
-      FeedbackItem(id: 'f3', userId: null, type: 'Bug report', subject: 'Chart label overlaps', description: 'On small phones the bar labels overlap.', createdAt: now.subtract(const Duration(days: 9)), status: 'Resolved', response: 'Fixed in v1.0.1, thanks!'),
-    ]);
-
-    auditLogs.addAll([
-      AuditLog(adminId: 'admin', action: 'Updated emission factor', record: 'ef_grid_elec', previous: '0.61 (v1)', next: '0.58 (v1)', time: now.subtract(const Duration(days: 6))),
-      AuditLog(adminId: 'admin', action: 'Changed account status', record: 'hafiz@example.com', previous: 'active', next: 'suspended', time: now.subtract(const Duration(days: 10))),
-    ]);
   }
 }
 

@@ -41,7 +41,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         actions: [
           TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel')),
           FilledButton(
-            onPressed: () {
+            onPressed: () async {
               final s = AppScope.read(context);
               if (s.currentUser?.password != _oldPass.text) {
                 showSnack(context, 'Current password incorrect');
@@ -51,8 +51,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 showSnack(context, 'Password is too weak');
                 return;
               }
-              s.currentUser?.password = _newPass.text;
-              s.refresh();
+              await s.changePassword(_newPass.text);
+              if (!mounted || !c.mounted) return;
               Navigator.pop(c);
               showSnack(context, 'Password changed successfully');
             },
@@ -93,9 +93,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   title: const Text('Metric units'),
                   subtitle: Text(user.metric ? 'Kilometres (km), Kilograms (kg)' : 'Miles (mi), Pounds (lb)'),
                   secondary: const Icon(Icons.straighten_rounded),
-                  onChanged: (v) {
+                  onChanged: (v) async {
                     user.metric = v;
-                    s.refresh();
+                    await s.saveSettings();
                   },
                 ),
               ],
@@ -110,9 +110,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   value: s.pushEnabled,
                   title: const Text('Push notifications'),
                   secondary: const Icon(Icons.notifications_active_outlined),
-                  onChanged: (v) {
+                  onChanged: (v) async {
                     s.pushEnabled = v;
-                    s.refresh();
+                    await s.saveSettings();
                   },
                 ),
                 const Divider(),
@@ -120,9 +120,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   value: s.emailEnabled,
                   title: const Text('Email summaries'),
                   secondary: const Icon(Icons.mail_outline_rounded),
-                  onChanged: (v) {
+                  onChanged: (v) async {
                     s.emailEnabled = v;
-                    s.refresh();
+                    await s.saveSettings();
                   },
                 ),
                 const Divider(),
@@ -137,7 +137,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     final t = await showTimePicker(context: context, initialTime: s.reminderTime);
                     if (t != null) {
                       s.reminderTime = t;
-                      s.refresh();
+                      await s.saveSettings();
                     }
                   },
                 ),

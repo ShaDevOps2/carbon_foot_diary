@@ -42,10 +42,11 @@ class _CategoriesAndFactorsScreenState extends State<CategoriesAndFactorsScreen>
         actions: [
           TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel')),
           FilledButton(
-            onPressed: () {
+            onPressed: () async {
               final newVal = double.tryParse(valController.text);
               if (newVal != null && newVal >= 0) {
-                AppScope.read(context).updateFactor(f, newVal, srcController.text.trim());
+                await AppScope.read(context).updateFactor(f, newVal, srcController.text.trim());
+                if (!mounted || !c.mounted) return;
                 Navigator.pop(c);
                 showSnack(context, 'Factor updated to v${f.version}');
               }
